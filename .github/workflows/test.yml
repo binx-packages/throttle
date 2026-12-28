@@ -32,6 +32,4 @@ jobs:
       - run: cargo build --release --manifest-path .compiler/Cargo.toml
       - run: echo "$PWD/.compiler/target/release" >> "$GITHUB_PATH"
 
-      # binx.json looks for limit beside this folder, until it names a version.
-      - run: git clone --depth 1 https://github.com/binx-packages/limit ../limit
       - run: ./test.sh

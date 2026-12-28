@@ -1,7 +1,7 @@
 {
   "name": "throttle_examples",
   "dependencies": {
-    "limit": "../../limit",
+    "limit": "github.com/binx-packages/limit@0.1.0",
     "throttle": ".."
   },
   "permissions": {
