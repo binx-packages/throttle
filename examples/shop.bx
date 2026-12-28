@@ -1,0 +1,58 @@
+/*
+  shop.bx: a Montreal café whose routes have limits.
+
+    cd examples
+    binx run shop.bx           shows some answers
+    binx run shop.bx serve     serves on port 8080: curl -i localhost:8080/menu
+*/
+
+import http
+import limit
+import os
+import throttle
+
+fn menu(_req: http.Request) -> http.Response! {
+  http.json(["latte", "croissant", "bagel"])
+}
+
+fn login(req: http.Request) -> http.Response! {
+  if req.form("password").required() != "poutine" {
+    return Unauthorized("wrong password")
+  }
+  http.text("welcome")
+}
+
+fn shop() -> http.Routes {
+  // Everybody: 5 a second, and 1,000 a day.
+  let visitors = throttle.by_ip(limit.per_second(5).and(limit.per_day(1_000)))
+
+  // Wrong passwords: 3 in a quarter of an hour. Right ones don't count.
+  let wrong = throttle.by_ip(limit.per(3, 15 * 60_000))
+    .count_when(fn(res) => res.code == 401)
+    .say("too many wrong passwords")
+
+  let front = http.routes().get("/menu", menu)
+  let door = http.routes().post("/login", login).around(wrong.protect)
+  http.routes().group("", front).group("", door).around(visitors.protect)
+}
+
+fn show(app: http.Routes, req: http.Request) {
+  let res = app.answer(req)
+  print("{req.method} {req.path}: {res.code} {res.body}")
+  for h in res.headers {
+    if h.name != "Content-Type" {
+      print("  {h.name}: {h.value}")
+    }
+  }
+}
+
+fn main() -> ! {
+  let app = shop()
+  if os.args().contains("serve") {
+    app.serve(8080)
+  }
+  show(app, http.incoming("GET", "/menu"))
+  for word in ["pizza", "poutine", "bagel", "tourtière", "poutine"] {
+    show(app, http.incoming("POST", "/login").with_form({"password": word}))
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "throttle",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "limit": "../limit"
+  }
+}

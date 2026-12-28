@@ -1,0 +1,12 @@
+{
+  "name": "throttle_examples",
+  "dependencies": {
+    "limit": "../../limit",
+    "throttle": ".."
+  },
+  "permissions": {
+    "throttle": [
+      "network"
+    ]
+  }
+}

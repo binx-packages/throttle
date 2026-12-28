@@ -1,0 +1,422 @@
+/*
+  throttle: limits for the routes of a web server. Who comes too often gets a
+  429 that says when to come back.
+
+    import limit
+    import throttle
+
+    let slow = throttle.by_ip(limit.per_minute(60))
+    http.routes().get("/orders", list_orders).around(slow.protect)
+
+  The counting is the limit package's. This one is apart because it imports
+  http, and whoever only wants to count shouldn't have to allow the network.
+
+  In this file:
+    who is counted    by_ip, by_header, by, everybody
+    Throttle          settings, and `protect` for the routes
+    at_once           so many requests at the same time
+    addresses         behind a proxy, and IPv6
+*/
+
+import http
+import limit
+import time
+
+// The headers that tell a visitor how many requests are left.
+enum Headers {
+  // RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset (seconds) and
+  // RateLimit-Policy: what most programs read today.
+  RateLimit = "ratelimit"
+
+  // RateLimit and RateLimit-Policy, as in the newest drafts of the standard.
+  Structured = "structured"
+
+  // X-RateLimit-Limit, -Remaining and -Reset (a Unix time), as GitHub and Laravel.
+  XRateLimit = "x-ratelimit"
+  NoHeaders = "none"
+}
+
+// ================================================================ who is counted
+
+// Each address. Behind a proxy that is the proxy's: say so with `behind`.
+fn by_ip(limiter: limit.Limiter) -> Throttle {
+  Throttle(limiter, fn(_req) => "", by_address: true)
+}
+
+// Each value of a header, such as an API key. Requests without it count
+// together, as one.
+fn by_header(limiter: limit.Limiter, name: String) -> Throttle {
+  by(limiter, fn(req) => req.header(name) ?? "")
+}
+
+// What your function says: a user, a shop, an address and a path together.
+fn by(limiter: limit.Limiter, key: fn(http.Request) -> String) -> Throttle {
+  Throttle(limiter, key)
+}
+
+// All requests together.
+fn everybody(limiter: limit.Limiter) -> Throttle {
+  by(limiter, fn(_req) => "everybody")
+}
+
+// ================================================================ Throttle
+
+type Throttle {
+  limiter: limit.Limiter
+  key: fn(http.Request) -> String
+  by_address: Bool = false
+  proxies: Int = 0
+  ipv6: Int = 64
+  style: Headers = RateLimit
+  message: String = "too many requests: try again later"
+  methods: List[String] = []
+  skips: (fn(http.Request) -> Bool)? = none
+  costs: (fn(http.Request) -> Int)? = none
+  counts: (fn(http.Response) -> Bool)? = none
+  page: (fn(http.Request, limit.Answer) -> http.Response)? = none
+  told: (fn(http.Request, limit.Answer) -> Bool)? = none
+
+  // ------------------------------------------------ settings
+
+  // Your server is behind so many proxies of yours (nginx, a load balancer,
+  // Cloudflare), each of which adds an address to X-Forwarded-For. Only when
+  // nobody can reach the server around them: anybody can send that header.
+  fn behind(self, proxies: Int) -> Throttle {
+    if proxies < 0 {
+      panic("throttle: behind needs 0 proxies or more, not {proxies}")
+    }
+    var out = self
+    out.proxies = proxies
+    out
+  }
+
+  // How much of an IPv6 address counts (64 bits): one house or server has all
+  // the addresses that start with the same 64. 128 is the whole address.
+  fn ipv6_bits(self, bits: Int) -> Throttle {
+    if bits < 1 or bits > 128 {
+      panic("throttle: an IPv6 address has from 1 to 128 bits, not {bits}")
+    }
+    var out = self
+    out.ipv6 = bits
+    out
+  }
+
+  // Which headers: "ratelimit" (the default), "structured", "x-ratelimit" or "none".
+  fn headers(self, style: Headers) -> Throttle {
+    var out = self
+    out.style = style
+    out
+  }
+
+  // The text of the 429.
+  fn say(self, message: String) -> Throttle {
+    var out = self
+    out.message = message
+    out
+  }
+
+  // The whole answer to who is refused. The headers are added to it.
+  fn answer_with(self, page: fn(http.Request, limit.Answer) -> http.Response) -> Throttle {
+    var out = self
+    out.page = page
+    out
+  }
+
+  // Only requests with these methods: only(["POST", "PUT"]).
+  fn only(self, methods: List[String]) -> Throttle {
+    var out = self
+    out.methods = methods
+    out
+  }
+
+  // Requests for which `test` says true pass, and aren't counted.
+  fn skip(self, test: fn(http.Request) -> Bool) -> Throttle {
+    var out = self
+    out.skips = test
+    out
+  }
+
+  // How many a request counts for: a search may cost 10.
+  fn cost(self, of: fn(http.Request) -> Int) -> Throttle {
+    var out = self
+    out.costs = of
+    out
+  }
+
+  // Counts only the answers for which `test` says true, as wrong passwords:
+  // count_when(fn(res) => res.code == 401). The others are given back.
+  fn count_when(self, test: fn(http.Response) -> Bool) -> Throttle {
+    var out = self
+    out.counts = test
+    out
+  }
+
+  // Calls `tell` for each request that is refused.
+  fn on_refused(self, tell: fn(http.Request, limit.Answer)) -> Throttle {
+    var out = self
+    out.told = fn(req: http.Request, a: limit.Answer) -> Bool {
+      tell(req, a)
+      true
+    }
+    out
+  }
+
+  // ------------------------------------------------ for routes
+
+  // The filter: `.around(slow.protect)`.
+  fn protect(self, req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+    if not self.applies(req) {
+      return next(req)
+    }
+    let n = match self.costs {
+      some(of) -> of(req)
+      none -> 1
+    }
+    let a = self.limiter.ask_many(self.key_of(req), n)
+    if not a.allowed {
+      return self.refuse(req, a)
+    }
+
+    let done: http.Response! = next(req)
+    match self.counts {
+      some(test) -> if not test(http.answer(done)) {
+        self.limiter.give_back(a)
+      }
+      none -> {}
+    }
+
+    // A failure goes on as it is, for those around: without the headers.
+    let res = done
+    self.with_numbers(res, a)
+  }
+
+  // The key of a request, as `protect` counts it: to look it up yourself, or
+  // to `forget` it.
+  fn key_of(self, req: http.Request) -> String {
+    self.by_address ? network(address(req, self.proxies), self.ipv6) : self.key(req)
+  }
+
+  private fn applies(self, req: http.Request) -> Bool {
+    if self.methods.len() > 0 and not self.methods.contains(req.method) {
+      return false
+    }
+    match self.skips {
+      some(test) -> not test(req)
+      none -> true
+    }
+  }
+
+  private fn refuse(self, req: http.Request, a: limit.Answer) -> http.Response {
+    match self.told {
+      some(tell) -> {
+        let _ = tell(req, a)
+      }
+      none -> {}
+    }
+    var res = match self.page {
+      some(page) -> page(req, a)
+      none -> http.json(Refused(self.message)).status(429)
+    }
+
+    // Waiting is no use for who asks for more than can ever pass.
+    if not a.never {
+      let wait = seconds(a.wait_ms)
+      res = res.with_header("Retry-After", "{wait > 0 ? wait : 1}")
+    }
+    self.with_numbers(res, a)
+  }
+
+  // Of two limits, one inside the other, the inner one's numbers stay.
+  private fn with_numbers(self, res: http.Response, a: limit.Answer) -> http.Response {
+    for name in ["RateLimit-Policy", "X-RateLimit-Limit"] {
+      match res.header_of(name) {
+        some(_) -> return res
+        none -> {}
+      }
+    }
+    match self.style {
+      RateLimit -> res.with_header("RateLimit-Limit", "{a.limit}")
+        .with_header("RateLimit-Remaining", "{a.left}")
+        .with_header("RateLimit-Reset", "{seconds(a.reset_ms)}")
+        .with_header("RateLimit-Policy", self.policy(false))
+      Structured -> res.with_header("RateLimit-Policy", self.policy(true))
+        .with_header("RateLimit", "\"default\";r={a.left};t={seconds(a.reset_ms)}")
+      XRateLimit -> res.with_header("X-RateLimit-Limit", "{a.limit}")
+        .with_header("X-RateLimit-Remaining", "{a.left}")
+        .with_header("X-RateLimit-Reset", "{time.now().unix() + seconds(a.reset_ms)}")
+      NoHeaders -> res
+    }
+  }
+
+  // Every limit there is: "60;w=60, 1000;w=86400".
+  private fn policy(self, structured: Bool) -> String {
+    var out: List[String] = []
+    var i = 0
+    for r in self.limiter.limits() {
+      i += 1
+      let window = seconds(r.fill() / 1_000_000)
+      if structured {
+        out.push("\"{i == 1 ? "default" : "limit{i}"}\";q={r.room()};w={window}")
+      } else {
+        out.push("{r.room()};w={window}")
+      }
+    }
+    out.join(", ")
+  }
+}
+
+private type Refused {
+  error: String
+}
+
+// Rounded up: who comes back then isn't too early.
+private fn seconds(ms: Int) -> Int {
+  (ms + 999) / 1_000
+}
+
+// ================================================================ at the same time
+
+/*
+  At most so many requests at the same time for each key, and the others get a
+  503. For pages that take long:
+
+    .around(throttle.at_once(limit.at_once(2), fn(req) => req.ip()))
+*/
+fn at_once(seats: limit.Seats, key: fn(http.Request) -> String) -> fn(http.Request, fn(http.Request) -> http.Response!) -> http.Response! {
+  fn(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+    let seat = seats.enter(key(req)) catch e {
+      let busy: http.Response! = e
+      return http.answer(busy).with_header("Retry-After", "1")
+    }
+    let done: http.Response! = next(req)
+    seat.leave()
+    done
+  }
+}
+
+// ================================================================ addresses
+
+/*
+  The visitor's address, behind `proxies` proxies. Each of them adds, at the
+  end of X-Forwarded-For, who it got the request from; what stands before that
+  is what the visitor sent, and can be anything.
+*/
+fn address(req: http.Request, proxies: Int) -> String {
+  if proxies < 1 {
+    return req.ip()
+  }
+  var all: List[String] = []
+  for h in req.headers() {
+    if h.name == "x-forwarded-for" {
+      for part in h.value.split(",") {
+        all.push(part.trim())
+      }
+    }
+  }
+
+  // Too few: it didn't come through all the proxies.
+  if all.len() < proxies {
+    return req.ip()
+  }
+  let found = without_port(all[all.len() - proxies])
+  found.len() > 0 and found.len() < 64 ? found : req.ip()
+}
+
+// "203.0.113.7:51000" and "[2001:db8::1]:443" without their port.
+private fn without_port(text: String) -> String {
+  if text.starts_with("[") {
+    return text.slice(1, text.find("]") ?? text.len())
+  }
+  let parts = text.split(":")
+  parts.len() == 2 ? parts[0] : text
+}
+
+/*
+  The network of an address: an IPv4 as it is, the first `bits` of an IPv6, so
+  that nobody gets a new count with each of the addresses he has.
+*/
+fn network(ip: String, bits: Int) -> String {
+  if not ip.contains(":") {
+    return ip
+  }
+  let groups = groups_of(ip.slice(0, ip.find("%") ?? ip.len()).lower())
+  if groups.len() != 8 {
+    return ip
+  }
+
+  // An IPv4 written as an IPv6: ::ffff:203.0.113.7.
+  if groups[5] == 65_535 and groups[0] + groups[1] + groups[2] + groups[3] + groups[4] == 0 {
+    return "{groups[6] / 256}.{groups[6] % 256}.{groups[7] / 256}.{groups[7] % 256}"
+  }
+  var out: List[String] = []
+  var left = bits
+  for g in groups {
+    let here = left > 16 ? 16 : left
+    out.push("{here < 1 ? 0 : (g >> (16 - here)) << (16 - here)}")
+    left -= here
+  }
+  "{out.join(":")}/{bits}"
+}
+
+// The eight numbers of an IPv6 address, or [] when it's something else.
+private fn groups_of(ip: String) -> List[Int] {
+  let halves = ip.split("::")
+  if halves.len() > 2 {
+    return []
+  }
+  let first = numbers(halves[0])
+  let last = halves.len() == 2 ? numbers(halves[1]) : []
+  if first.contains(-1) or last.contains(-1) or (halves.len() == 1 and first.len() != 8) or first.len() + last.len() > 8 {
+    return []
+  }
+  var out = first
+  for _i in 0..8 - first.len() - last.len() {
+    out.push(0)
+  }
+  for n in last {
+    out.push(n)
+  }
+  out
+}
+
+// "2001:db8" as numbers, with a -1 where it's no number. The last may be an
+// IPv4: 203.0.113.7 is two.
+private fn numbers(text: String) -> List[Int] {
+  var out: List[Int] = []
+  if text == "" {
+    return out
+  }
+  for part in text.split(":") {
+    if part.contains(".") {
+      let four = part.split(".")
+      var n = 0
+      for b in four {
+        let byte = b.to_int() ?? -1
+        n = byte < 0 or byte > 255 or n < 0 ? -1 : n * 256 + byte
+      }
+      if four.len() != 4 or n < 0 {
+        return [-1]
+      }
+      out.push(n / 65_536)
+      out.push(n % 65_536)
+    } else {
+      out.push(hex(part))
+    }
+  }
+  out
+}
+
+private fn hex(text: String) -> Int {
+  if text.len() < 1 or text.len() > 4 {
+    return -1
+  }
+  var n = 0
+  for i in 0..text.len() {
+    let digit = "0123456789abcdef".find(text.slice(i, i + 1)) ?? -1
+    if digit < 0 {
+      return -1
+    }
+    n = n * 16 + digit
+  }
+  n
+}
