@@ -60,7 +60,7 @@ It's apart from `limit` because it imports `http`, which counts as using the net
 | `throttle.by(limiter, fn(req) => ...)` | What your function says: a user, a shop, an address and a path |
 | `throttle.everybody(limiter)` | All requests together |
 
-A header is what the visitor writes: with a new key for each request he is never refused. Check the key first, or limit by address too.
+A header is what the visitor writes: a new key for each request, and none is ever refused. Check the key first, or limit by address too.
 
 The limiter can be anything `limit` makes: a sliding window, several limits at once, one that counts in Redis with other servers.
 
@@ -72,7 +72,7 @@ The limiter can be anything `limit` makes: a sliding window, several limits at o
 let slow = throttle.by_ip(limit.per_minute(60)).behind(1)
 ```
 
-The visitor's address then comes from `X-Forwarded-For`. That header isn't proof of anything: a visitor can send one himself, and most proxies add to it.
+The visitor's address then comes from `X-Forwarded-For`. That header isn't proof of anything: a visitor can send one too, and most proxies add to it.
 
 ```
 X-Forwarded-For: 1.1.1.1, 203.0.113.7
@@ -83,7 +83,7 @@ So `behind(1)` takes the last address, `behind(2)` the last but one: it counts f
 
 Two things have to be true, and only you can know them:
 
-- **Nobody reaches the server around the proxy.** Else he writes the whole header. Close the port to everybody but the proxy.
+- **Nobody reaches the server around the proxy.** Else the whole header is what the visitor wrote. Close the port to everybody but the proxy.
 - **The number is right.** Too high, and visitors choose their own address. Too low, and they share the one of a proxy.
 
 If your proxy writes a header of its own, over what a visitor sent, such as Cloudflare's `CF-Connecting-IP`, you can use that, when nobody reaches the server around it: `throttle.by_header(limiter, "CF-Connecting-IP")`.
