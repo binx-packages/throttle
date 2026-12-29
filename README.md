@@ -1,6 +1,6 @@
 # throttle
 
-Limits for the routes of a web server, for [BinX](https://binx-lang.org): who comes too often gets a 429 that says when to come back. It's Laravel's `throttle` middleware. [limit](https://github.com/binx-packages/limit) does the counting.
+Limits for the routes of a web server, for [BinX](https://binx-lang.org): who comes too often gets a 429 that says when to come back. [limit](https://github.com/binx-packages/limit) does the counting.
 
 ```binx
 import http
@@ -46,7 +46,7 @@ It's apart from `limit` because it imports `http`, which counts as using the net
 - [Settings](#settings)
 - [Headers](#headers)
 - [So many at the same time](#so-many-at-the-same-time)
-- [Compared with Go, Rust and Laravel](#compared-with-go-rust-and-laravel)
+- [Compared with other libraries](#compared-with-other-libraries)
 - [Limits](#limits)
 - [Tests](#tests)
 - [License](#license)
@@ -141,7 +141,7 @@ let reports = http.routes().get("/report", report)
 
 `throttle.address(req, proxies)` is the visitor's address behind proxies, for that function and for your logs.
 
-## Compared with Go, Rust and Laravel
+## Compared with other libraries
 
 As their code was in December 2026 (tollbooth 9, tower_governor, Laravel 12):
 
