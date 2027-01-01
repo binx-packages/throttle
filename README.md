@@ -79,7 +79,7 @@ X-Forwarded-For: 1.1.1.1, 203.0.113.7
                  ^ what the visitor wrote   ^ what your proxy saw
 ```
 
-So `behind(1)` takes the last address, `behind(2)` the last but one: it counts from the right, where your proxies write, and never believes what stands before that. When there are fewer than your proxies would have written, the address that connected counts.
+So `behind(1)` takes the last address, `behind(2)` the last but one: it counts from the right, where your proxies write, and never believes what stands before that. When there are fewer than your proxies would have written, or what stands there is no address, the address that connected counts.
 
 Two things have to be true, and only you can know them:
 

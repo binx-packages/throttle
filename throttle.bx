@@ -319,7 +319,19 @@ fn address(req: http.Request, proxies: Int) -> String {
     return req.ip()
   }
   let found = without_port(all[all.len() - proxies])
-  found.len() > 0 and found.len() < 64 ? found : req.ip()
+  is_address(found) ? found : req.ip()
+}
+
+// Whether it's an address at all. With a wrong number of proxies a visitor writes what
+// stands there: each new word would be a new visitor, whom nothing ever refuses.
+private fn is_address(text: String) -> Bool {
+  if text.len() > 63 {
+    return false
+  }
+  if text.contains(":") {
+    return groups_of(text.slice(0, text.find("%") ?? text.len()).lower()).len() == 8
+  }
+  text.contains(".") and not numbers(text).contains(-1)
 }
 
 // "203.0.113.7:51000" and "[2001:db8::1]:443" without their port.

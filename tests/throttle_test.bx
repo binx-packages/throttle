@@ -175,6 +175,13 @@ fn test_behind_proxies() {
   assert_eq(throttle.address(through("203.0.113.7:5100"), 1), "203.0.113.7")
   assert_eq(throttle.address(through("[2001:db8::1]:443"), 1), "2001:db8::1")
   assert_eq(throttle.address(through("[2001:db8::1"), 1), "2001:db8::1")
+  assert_eq(throttle.address(through("fe80::1%en0"), 1), "fe80::1%en0")
+  assert_eq(throttle.address(through("::ffff:203.0.113.7"), 1), "::ffff:203.0.113.7")
+
+  // What is no address isn't a visitor: the one that connected counts.
+  for odd in ["unknown", "_hidden", "me", "1", "203.0.113", "203.0.113.700", "1.2.3.4.5", "a.b.c.d", "for=203.0.113.9", "1::2::3", "g::1", "[", "[]:80", ":", "::1 x"] {
+    assert_eq(throttle.address(through(odd), 1), "10.0.0.1")
+  }
 
   let app = shop(throttle.by_ip(limit.per_minute(1)).behind(1))
   assert_eq(app.answer(through("9.9.9.9, 203.0.113.7")).code, 200)
