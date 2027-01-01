@@ -245,3 +245,11 @@ fn test_fewer_proxies_than_none() {
 fn test_too_many_bits() {
   let _ = throttle.by_ip(limit.per_minute(1)).ipv6_bits(129)
 }
+
+// What a visitor writes in X-Forwarded-For is no address: the one that connected counts.
+fn test_an_accent_in_a_forwarded_address() {
+  let app = http.routes().get("/", fn(_r) => http.text("bonjour")).around(throttle.by_ip(limit.per_minute(5)).behind(1).protect)
+  for sent in ["::é", "é::", "::1é", "é", ":::é:"] {
+    assert_eq(app.answer(http.incoming("GET", "/").with_header("X-Forwarded-For", sent)).code, 200)
+  }
+}

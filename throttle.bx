@@ -412,7 +412,7 @@ private fn hex(text: String) -> Int {
   }
   var n = 0
   for i in 0..text.len() {
-    let digit = "0123456789abcdef".find(text.slice(i, i + 1)) ?? -1
+    let digit = text.byte(i) < 128 ? "0123456789abcdef".find(text.slice(i, i + 1)) ?? -1 : -1
     if digit < 0 {
       return -1
     }
